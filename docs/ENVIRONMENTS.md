@@ -4,12 +4,13 @@ Status: ACCEPTED, 2026-10-30. Owner: the developer. Approver: Ravi Kiran.
 
 **Both environments exist. Production is the live site on the store's database; dev is the
 `develop` branch, deployed by the same Vercel project to its own address, on a separate
-database holding the repository's seed data, never the live ledger [V-run, Supabase list_projects, Vercel
-create_project_env and create_deployment, GitHub create_branch, 2026-10-30].** One GitHub
+database holding a copy of production's data [V-run, Supabase list_projects, Vercel
+create_project_env and create_deployment, GitHub create_branch, 2026-10-30; the copy
+V-run 2026-12-05].** One GitHub
 secret is still missing, so a database script merged to `develop` is not yet applied to dev
 by itself (step 2 below), and one more is needed before promotion can see the dev site
 (step 7). Asked
-for on 2026-07-31: build to a dev site first, test there with dummy data, and promote to
+for on 2026-07-31: build to a dev site first, test there, and promote to
 production only when Ravi says yes.
 
 ## The shape
@@ -22,7 +23,7 @@ flowchart LR
   MAIN -- "deploys" --> LIVE["app.robinsonsgeneralstore.ca + live database"]
 ```
 
-Plain flow: a change merges into `develop`, shows up on the dev site against dummy data, and
+Plain flow: a change merges into `develop`, shows up on the dev site against a copy of production's data, and
 reaches the live site only when a person runs the promotion workflow.
 
 | | Production | Dev |
@@ -31,10 +32,10 @@ reaches the live site only when a person runs the promotion workflow.
 | Site | `app.robinsonsgeneralstore.ca` | `robinsons-store-git-develop-robinsons-store1.vercel.app`, or `dev.robinsonsgeneralstore.ca` once its DNS record exists |
 | Vercel | Project `robinsons-store`, Production environment | **The same project**, Preview environment |
 | Database | Supabase project `robinsons-store` (ref `mhcjreqvvhnrtgwtuwvr`) | Supabase project `robinsons-store-dev` (ref `wqxcmchxkdhigacvxgad`), Canada Central, same organization |
-| Data | The store's | Seed data, never the live ledger: `schema.sql`, `seed.sql` (its vendors, orders, invoices and payments are curated from the store's 2026 bookings sheet [R `supabase/seed.sql:4`]), `seed_dev.sql` (invented cases), then every script in `run-order.txt`. 2 stores, 46 vendors, 37 invoices on 2026-10-30 |
+| Data | The store's | A copy of production, on purpose: the same 151 vendors (identical names) and 77 invoices across 2 stores on 2026-12-05 [V-run, Supabase execute_sql on both projects]. It was first loaded from `schema.sql`, `seed.sql`, `seed_dev.sql` and `run-order.txt` (46 vendors on 2026-10-30), then replaced by the copy. It is a snapshot: rows entered on the live site after the copy are not on dev |
 | Scripts | `supabase/run-order.txt`, on a push to `main` | The same list, on a push to `develop`, via `SUPABASE_DB_URL_DEV` |
 | Daily email cron | Runs | Does not: Vercel runs crons on production deployments only |
-| Login | Enforced (`auth_setup.sql` applied, `NEXT_PUBLIC_REQUIRE_AUTH` on) | Open demo mode: `auth_setup.sql` not run, the flag not set for Preview. Every column matches production except `app_user.auth_id`, which that script adds [V-run, information_schema on both, 2026-10-30] |
+| Login | Enforced (`auth_setup.sql` applied, `NEXT_PUBLIC_REQUIRE_AUTH` on) | Login applies: dev's policies are the signed-in ones from `auth_setup.sql` (vendor reads need a login) [V-run, pg_policies on dev, 2026-12-05], and Preview has `NEXT_PUBLIC_REQUIRE_AUTH` set [V-run, Vercel env list, 2026-12-05; value encrypted, not read] |
 | State | BUILT | PARTIAL: steps 2 and 6 below are open |
 
 ## Three decisions, and why
@@ -79,9 +80,11 @@ requests into `develop` merged with no checks unless someone started CI by hand.
 - **Schema crosses as scripts.** Once `SUPABASE_DB_URL_DEV` is set, the same `run-order.txt`
   runs on dev first and production second [R `.github/workflows/migrate.yml:66-106`].
   Before promoting any SQL, a person confirms that the dev script run succeeded.
-- **Data never crosses.** Nothing copies either way. If dev needs to look more like
-  production, extend `seed_dev.sql`. `run-order.txt` may never name a seed file, and CI
-  enforces that, so dummy data cannot reach any database through the pipeline.
+- **Data crosses one way only, by hand: production to dev.** Dev holds a copy of
+  production's data, taken on purpose. Nothing copies dev back to production, and the
+  pipeline copies nothing either way. `run-order.txt` may never name a seed file, and CI
+  enforces that, so `seed_dev.sql`'s invented rows cannot reach any database through the
+  pipeline.
 - **The guard.** Before any script runs on dev, `.github/scripts/distinct-databases.mjs`
   stops the run if the dev connection string points at the production project.
 
@@ -95,7 +98,7 @@ requests into `develop` merged with no checks unless someone started CI by hand.
 | 4 | Branch `develop` from `main`. The Slack autopilot now targets it, and promotion to `main` is Actions, Promote develop to production | The developer | BUILT 2026-10-30 |
 | 5 | Repository variable `DEV_URL` = `https://robinsons-store-git-develop-robinsons-store1.vercel.app` | The developer | BUILT 2026-10-30 [V-run, `gh variable list`] |
 | 6 | Let Ravi open the dev site. Preview addresses need a Vercel login on the team; or add `dev.robinsonsgeneralstore.ca` to the project for branch `develop` and ask Vianet for its CNAME by phone, since custom domains skip the login | Ravi Kiran | TARGET |
-| 7 | Repository secret `VERCEL_AUTOMATION_BYPASS_SECRET`: Vercel, project `robinsons-store`, Settings, Deployment Protection, Protection Bypass for Automation, Add; paste the value as the secret. Promote, Dev site watch and migrate on `develop` send it to get past the login wall | admin@ | TARGET |
+| 7 | Repository secret `VERCEL_AUTOMATION_BYPASS_SECRET`: Vercel, project `robinsons-store`, Settings, Deployment Protection, Protection Bypass for Automation, Add; paste the value as the secret. Promote, Dev site watch and migrate on `develop` send it to get past the login wall | admin@ | PARTIAL: the Vercel bypass exists and lets a request past the login wall [V-run, curl with and without the header, 2026-12-05]; the GitHub secret is not set |
 | 8 | Settings, Actions, General, Workflow permissions: "Allow GitHub Actions to create and approve pull requests". Promote and Bring develop level with main open pull requests with the workflow token | A repository admin | Unknown: not readable with Write access [V-run, `gh api .../actions/permissions/workflow` 403, 2026-10-30] |
 
 **Keep `develop` level with `main`.** Anything merged straight to `main` must also reach
@@ -106,8 +109,8 @@ every promotion, and every six hours: it opens a `main` to `develop` pull reques
 when it merges cleanly, and leaves a conflict open for a person
 [R `.github/workflows/sync-develop.yml`].
 
-**Check it worked:** the dev site lists the `DEV` vendors from `seed_dev.sql`, and nothing
-entered on the live site since the seed. After step 2,
+**Check it worked:** the dev site lists the same vendors as the live site, up to the date
+of the copy. After step 2,
 Actions, Apply database scripts, on `develop`: the gate prints a non-zero length for the dev
 secret and the guard passes. After step 7, Actions, Dev site watch, Run workflow: green,
 with "All 8 checks passed".
@@ -123,13 +126,14 @@ with "All 8 checks passed".
 - **The dev site pointed at the live database.** A copy-paste mistake in Vercel's Preview
   variables. The Preview `NEXT_PUBLIC_SUPABASE_URL` must end in `wqxcmchxkdhigacvxgad`, the
   Production one in `mhcjreqvvhnrtgwtuwvr`.
-- **Login differs.** Dev runs open; production enforces login. A change to sign-in or
-  policies is not tested by dev until `auth_setup.sql` is run there and Preview gets
-  `NEXT_PUBLIC_REQUIRE_AUTH=true` with dev logins.
 - **Schemas drifting.** The pipeline runs the same list on both, but a script run by hand in
   one and not the other drifts them. `/api/health` on each site catches it.
-- **Works on dummy data, fails on real data.** Dev holds hundreds of rows; production holds
-  the full ledger. Volume bugs still reach production first.
+- **Real data on dev.** Dev holds the store's real vendors, invoices and payments, so it
+  needs the same care as production: every preview reads it, so login on dev matters as
+  much as on the live site. Dev's vendor policy allows signed-in users only
+  [V-run, pg_policies on dev, 2026-12-05].
+- **A stale copy.** Dev is a snapshot. A bug that depends on data entered after the copy
+  still reaches production first; refresh the copy when that matters.
 
 ## How this maps to the rest of the docs
 
